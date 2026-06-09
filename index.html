@@ -208,9 +208,10 @@ input[type=checkbox]{accent-color:var(--accent);cursor:pointer;}
 <!-- bookmarklet setup banner -->
 <div id="setupBanner">
   <span class="banner-text">
-    <strong>Setup:</strong> Drag this button to your bookmarks bar, then click it on <code style="background:#d0e4f7;padding:1px 5px;border-radius:2px;font-family:var(--mono);font-size:12px;">pro.stockx.com/listings</code> to sync your listings here.
+    <strong>Setup:</strong> Drag the <strong>📦 StockX Sync</strong> button to your bookmarks bar — drag it from <em>this page</em> after uploading to GitHub Pages. Then on <code style="background:#d0e4f7;padding:1px 5px;border-radius:2px;font-family:var(--mono);font-size:12px;">pro.stockx.com/listings</code>, click it to sync listings here.
   </span>
   <a class="bookmarklet-btn" id="bookmarkletLink" title="Drag me to your bookmarks bar">📦 StockX Sync</a>
+  <span id="dashUrlDisplay" style="font-size:10px;color:var(--blue);font-family:var(--mono);"></span>
   <button class="dismiss-btn" id="dismissBanner">Dismiss</button>
 </div>
 
@@ -406,9 +407,8 @@ window.addEventListener('DOMContentLoaded', () => {
 // BOOKMARKLET
 // ─────────────────────────────────────────────────────────
 function buildBookmarklet() {
-  // The bookmarklet scrapes StockX and sends data to this dashboard
-  // It also listens for push commands and executes them on StockX
-  const dashUrl = window.location.href.split('?')[0];
+  // Always use the current page URL — must be built while dashboard is open
+  const dashUrl = window.location.href.split('?')[0].split('#')[0];
 
   const bmCode = `(function(){
     var DASH='${dashUrl}';
@@ -463,12 +463,10 @@ function buildBookmarklet() {
       var data=JSON.stringify({type:'LISTINGS',listings:listings,page:pageStr});
       var encoded=btoa(unescape(encodeURIComponent(data)));
       var url=DASH+'#uc='+encoded;
-      var win=window.open(url,'urbanctrl_dashboard');
-      if(!win){
-        // Popup blocked — copy URL
-        prompt('Popup blocked. Copy this URL and open it in your dashboard tab:',url);
-      } else {
-        alert('Synced '+listings.length+' listings. Your dashboard tab has been updated.');
+      // Navigate the current tab to the dashboard with data in hash
+      // User will hit Back to return to StockX
+      if(confirm('Synced '+listings.length+' listings. Click OK to open your dashboard now.\n\nTip: hit the Back button to return to StockX when done.')){
+        window.location.href=url;
       }
     }
 
@@ -530,6 +528,7 @@ function buildBookmarklet() {
 
   document.getElementById('bookmarkletLink').href = 'javascript:' + encodeURIComponent(bmCode);
   window._bmCode = bmCode;
+  document.getElementById('dashUrlDisplay').textContent = '→ ' + dashUrl;
 }
 
 // ─────────────────────────────────────────────────────────
