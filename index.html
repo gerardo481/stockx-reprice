@@ -398,18 +398,8 @@ window.addEventListener('DOMContentLoaded', () => {
     document.getElementById(id).addEventListener('input', () => { readFees(); updateFeeBar(); rerender(); })
   );
 
-  // Listen for messages from the bookmarklet (via BroadcastChannel)
-  try {
-    const bc = new BroadcastChannel('urbanctrl_stockx');
-    bc.onmessage = e => handleBookmarkletMessage(e.data);
-  } catch(err) {}
-
-  // Also listen via localStorage events (fallback)
-  window.addEventListener('storage', e => {
-    if (e.key === 'uc_bm_msg') {
-      try { handleBookmarkletMessage(JSON.parse(e.newValue)); } catch(err) {}
-    }
-  });
+  // Check for data passed via URL param from bookmarklet
+  checkURLData();
 });
 
 // ─────────────────────────────────────────────────────────
@@ -422,154 +412,156 @@ function buildBookmarklet() {
 
   const bmCode = `(function(){
     var DASH='${dashUrl}';
-    var bc;
-    try{bc=new BroadcastChannel('urbanctrl_stockx');}catch(e){}
-
-    function send(msg){
-      if(bc)bc.postMessage(msg);
-      try{localStorage.setItem('uc_bm_msg',JSON.stringify(msg));}catch(e){}
-    }
-
+    // ── helpers ──
     function setVal(el,v){
       var s=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;
-      s.call(el,v);
+      s.call(el,String(v));
       el.dispatchEvent(new Event('input',{bubbles:true}));
       el.dispatchEvent(new Event('change',{bubbles:true}));
     }
 
+    function getRows(){
+      var all=document.querySelectorAll('[class*="SimpleListingRow"],[class*="simple-listing"],[class*="ListRow"],[data-testid*="row"]');
+      return Array.from(all).filter(function(el){
+        var t=el.innerText||'';
+        return t.includes('Sell Now')&&t.includes('$')&&t.includes('Size');
+      });
+    }
+
+    function parseRow(row){
+      var inp=row.querySelector('input[type="text"],input.chakra-input,input:not([type="checkbox"])');
+      var yourAsk=inp?parseFloat(inp.value)||0:0;
+      var parts=row.innerText.split('\\n').map(function(s){return s.trim();}).filter(Boolean);
+      var name=parts[0]||'',color=parts[1]||'',sku=parts[2]||'',size='',lowestAsk=0;
+      var di=parts.indexOf('$');
+      for(var i=3;i<parts.length;i++){
+        if(!size&&/^\\d+(\\.\\d+)?[WKY]?$/.test(parts[i])&&(di===-1||i<di)){size=parts[i];break;}
+      }
+      if(di!==-1){
+        for(var j=di+1;j<parts.length;j++){
+          if(/^\\$\\d+$/.test(parts[j])){lowestAsk=parseInt(parts[j].replace('$',''));break;}
+          if(parts[j]==='--')break;
+        }
+      }
+      return {name:name,color:color,sku:sku,size:size,yourAsk:yourAsk,lowestAsk:lowestAsk};
+    }
+
+    // ── mode: SCRAPE ──
     function scrape(){
-      var rows=document.querySelectorAll('[class*="SimpleListingRow"],[class*="simple-listing"],[class*="ListRow"],[data-testid*="row"]');
-      rows=Array.from(rows).filter(function(el){
-        var t=el.innerText||'';
-        return t.includes('Sell Now')&&t.includes('$')&&t.includes('Size');
-      });
-      if(!rows.length){alert('No listings found. Switch to Simple List view (the list icon) and try again.');return;}
+      var rowEls=getRows();
+      if(!rowEls.length){alert('No listings found. Switch to Simple List view (≡ icon) and try again.');return;}
       var listings=[];
-      rows.forEach(function(row){
-        var inp=row.querySelector('input[type="text"],input.chakra-input,input:not([type="checkbox"])');
-        var yourAsk=inp?parseFloat(inp.value)||0:0;
-        var parts=row.innerText.split('\\n').map(function(s){return s.trim();}).filter(Boolean);
-        var name=parts[0]||'';
-        var color=parts[1]||'';
-        var sku=parts[2]||'';
-        var size='';
-        var lowestAsk=0;
-        var di=parts.indexOf('$');
-        for(var i=3;i<parts.length;i++){
-          if(!size&&/^\\d+(\\.\\d+)?[WKY]?$/.test(parts[i])&&(di===-1||i<di)){size=parts[i];break;}
-        }
-        if(di!==-1){
-          for(var j=di+1;j<parts.length;j++){
-            if(/^\\$\\d+$/.test(parts[j])){lowestAsk=parseInt(parts[j].replace('$',''));break;}
-            if(parts[j]==='--')break;
-          }
-        }
-        if(name&&sku&&size&&yourAsk>0&&!(lowestAsk>0&&yourAsk<=lowestAsk)){
-          listings.push({name:name,color:color,sku:sku,size:size,yourAsk:yourAsk,lowestAsk:lowestAsk});
+      rowEls.forEach(function(row){
+        var r=parseRow(row);
+        if(r.name&&r.sku&&r.size&&r.yourAsk>0&&!(r.lowestAsk>0&&r.yourAsk<=r.lowestAsk)){
+          listings.push(r);
         }
       });
-      send({type:'LISTINGS',listings:listings,page:document.body.innerText.match(/(\\d+)\\s*\\/\\s*(\\d+)/)?document.body.innerText.match(/(\\d+)\\s*\\/\\s*(\\d+)/)[0]:'?'});
-      alert('Synced '+listings.length+' listings to the dashboard. Switch back to your UrbanCtrl tab.');
+      var pageMatch=document.body.innerText.match(/(\\d+)\\s*\\/\\s*(\\d+)/);
+      var pageStr=pageMatch?pageMatch[0]:'';
+      // Encode listings in URL and open dashboard
+      var data=JSON.stringify({type:'LISTINGS',listings:listings,page:pageStr});
+      var encoded=btoa(unescape(encodeURIComponent(data)));
+      var url=DASH+'#uc='+encoded;
+      var win=window.open(url,'urbanctrl_dashboard');
+      if(!win){
+        // Popup blocked — copy URL
+        prompt('Popup blocked. Copy this URL and open it in your dashboard tab:',url);
+      } else {
+        alert('Synced '+listings.length+' listings. Your dashboard tab has been updated.');
+      }
     }
 
-    function listenForPush(){
-      var bc2;
-      try{bc2=new BroadcastChannel('urbanctrl_stockx');}catch(e){}
-      var handler=function(data){
-        if(data&&data.type==='PUSH_ITEM'){
-          executePush(data.item);
-        }
-      };
-      if(bc2)bc2.onmessage=function(e){handler(e.data);};
-      window.addEventListener('storage',function(e){
-        if(e.key==='uc_bm_cmd')try{handler(JSON.parse(e.newValue));}catch(err){}
-      });
-      send({type:'PUSH_READY'});
-    }
+    // ── mode: PUSH ──
+    function runPush(){
+      var pendingItem=null;
+      var checkInterval=null;
 
-    function executePush(item){
-      var rows=document.querySelectorAll('[class*="SimpleListingRow"],[class*="simple-listing"],[class*="ListRow"],[data-testid*="row"]');
-      rows=Array.from(rows).filter(function(el){
-        var t=el.innerText||'';
-        return t.includes('Sell Now')&&t.includes('$')&&t.includes('Size');
-      });
-      var found=false;
-      for(var i=0;i<rows.length;i++){
-        var row=rows[i];
-        var parts=row.innerText.split('\\n').map(function(s){return s.trim();}).filter(Boolean);
-        var rowSku=parts[2]||'';
-        var rowSize='';
-        var di=parts.indexOf('$');
-        for(var j=3;j<parts.length;j++){
-          if(/^\\d+(\\.\\d+)?[WKY]?$/.test(parts[j])&&(di===-1||j<di)){rowSize=parts[j];break;}
-        }
-        if(rowSku===item.sku&&rowSize===item.size){
-          var inp=row.querySelector('input[type="text"],input.chakra-input,input:not([type="checkbox"])');
-          if(inp){
-            setVal(inp,String(item.newPrice));
-            inp.focus();
-            setTimeout(function(){
-              var saveBtn=Array.from(document.querySelectorAll('button')).find(function(b){return /save/i.test(b.innerText);});
-              if(saveBtn){
+      function pollForCmd(){
+        var raw=localStorage.getItem('uc_push_cmd_'+window.__ucPushSession);
+        if(!raw)return;
+        localStorage.removeItem('uc_push_cmd_'+window.__ucPushSession);
+        try{var cmd=JSON.parse(raw);if(cmd.item)executePush(cmd.item);}catch(e){}
+      }
+
+      function sendResult(id,ok,reason){
+        var result=JSON.stringify({type:'PUSH_RESULT',id:id,ok:ok,reason:reason||''});
+        localStorage.setItem('uc_push_result_'+window.__ucPushSession,result);
+      }
+
+      function executePush(item){
+        var rowEls=getRows();
+        var found=false;
+        for(var i=0;i<rowEls.length;i++){
+          var r=parseRow(rowEls[i]);
+          if(r.sku===item.sku&&r.size===item.size){
+            var inp=rowEls[i].querySelector('input[type="text"],input.chakra-input,input:not([type="checkbox"])');
+            if(inp){
+              setVal(inp,item.newPrice);
+              inp.focus();
+              setTimeout(function(){
+                var saveBtn=Array.from(document.querySelectorAll('button')).find(function(b){return /save/i.test(b.innerText);});
+                if(!saveBtn){sendResult(item.id,false,'No save button');return;}
                 saveBtn.click();
                 setTimeout(function(){
                   var confirmBtn=Array.from(document.querySelectorAll('button')).find(function(b){return b.innerText.trim().toLowerCase()==='confirm';});
-                  if(confirmBtn){
-                    confirmBtn.click();
-                    setTimeout(function(){send({type:'PUSH_RESULT',id:item.id,ok:true});},600);
-                  }else{send({type:'PUSH_RESULT',id:item.id,ok:false,reason:'No confirm button'});}
+                  if(!confirmBtn){sendResult(item.id,false,'No confirm button');return;}
+                  confirmBtn.click();
+                  setTimeout(function(){sendResult(item.id,true,'');},700);
                 },1400);
-              }else{send({type:'PUSH_RESULT',id:item.id,ok:false,reason:'No save button'});}
-            },600);
-            found=true;
+              },600);
+              found=true;
+            }
+            break;
           }
-          break;
         }
+        if(!found)sendResult(item.id,false,'Not found on page');
       }
-      if(!found)send({type:'PUSH_RESULT',id:item.id,ok:false,reason:'Not found on page'});
+
+      // Signal ready and start polling
+      localStorage.setItem('uc_push_ready_'+window.__ucPushSession,'1');
+      checkInterval=setInterval(pollForCmd,500);
+      alert('Push mode active. Switch to your dashboard tab and click Push to StockX.');
     }
 
-    if(window.__ucMode==='push'){listenForPush();}
+    if(window.__ucPushSession){runPush();}
     else{scrape();}
   })();`;
 
-  // Set bookmarklet href
   document.getElementById('bookmarkletLink').href = 'javascript:' + encodeURIComponent(bmCode);
-
-  // Push-mode bookmarklet (used when pushing)
   window._bmCode = bmCode;
 }
 
 // ─────────────────────────────────────────────────────────
-// HANDLE BOOKMARKLET MESSAGES
+// URL DATA — bookmarklet passes data via hash
 // ─────────────────────────────────────────────────────────
-function handleBookmarkletMessage(data) {
-  if (!data) return;
+function checkURLData() {
+  const hash = window.location.hash;
+  if (!hash.startsWith('#uc=')) return;
+  try {
+    const encoded = hash.slice(4);
+    const json = decodeURIComponent(escape(atob(encoded)));
+    const data = JSON.parse(json);
+    // Clean URL so refreshing doesn't re-import
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+    handleIncomingData(data);
+  } catch(e) {
+    setStatus('Error reading sync data: ' + e.message);
+  }
+}
 
+function handleIncomingData(data) {
+  if (!data) return;
   if (data.type === 'LISTINGS') {
-    // Fresh sync — replace all rows
     rows = [];
-    const items = data.listings || [];
-    items.forEach(item => {
+    (data.listings || []).forEach(item => {
       const id = item.sku + '|' + item.size;
-      const cost = getCost(item.sku, item.size);
-      rows.push({ id, selected:false, pushed:false, cost, ...item });
+      rows.push({ id, selected:false, pushed:false, cost: getCost(item.sku, item.size), ...item });
     });
     save();
     setStatus('Synced ' + rows.length + ' listings from StockX' + (data.page ? ' (page ' + data.page + ')' : ''));
     rerender();
     showToast('Synced ' + rows.length + ' listings');
-    return;
-  }
-
-  if (data.type === 'PUSH_READY') {
-    if (pushing && pushQueue.length) processPushNext();
-    return;
-  }
-
-  if (data.type === 'PUSH_RESULT') {
-    handlePushResult(data);
-    return;
   }
 }
 
@@ -848,50 +840,87 @@ function updatePushBar() {
 // ─────────────────────────────────────────────────────────
 function startPush() {
   if (pushing) return;
-  pushQueue = rows.filter(r=>r.selected&&!r.pushed);
+  pushQueue = rows.filter(r => r.selected && !r.pushed);
   if (!pushQueue.length) return;
+
+  // Generate session ID so bookmarklet and dashboard share a key
+  window._pushSession = Date.now().toString(36);
 
   pushing = true;
   pushIdx = 0;
-  document.getElementById('progWrap').style.display='block';
-  document.getElementById('pushLog').innerHTML='';
-  document.getElementById('progFill').style.width='0%';
-  document.getElementById('stopPushBtn').style.display='inline-flex';
-  document.getElementById('pushBtn').disabled=true;
-  document.getElementById('pbSub').textContent='Click the bookmarklet on your StockX tab to start pushing';
+  document.getElementById('progWrap').style.display = 'block';
+  document.getElementById('pushLog').innerHTML = '';
+  document.getElementById('progFill').style.width = '0%';
+  document.getElementById('stopPushBtn').style.display = 'inline-flex';
+  document.getElementById('pushBtn').disabled = true;
+  document.getElementById('pbSub').textContent = 'Now click the bookmarklet on your StockX tab to activate push mode';
 
-  logPush('Waiting for bookmarklet on StockX...','info');
+  logPush('Session ' + window._pushSession + ' started — click bookmarklet on StockX tab', 'info');
 
-  // Send first item — bookmarklet will respond with PUSH_READY then we process
-  // Open a channel and wait
-  sendPushCommand(pushQueue[0]);
+  // Build a push-mode bookmarklet URL and show it
+  const pushBmCode = window._bmCode.replace('if(window.__ucPushSession)', 'window.__ucPushSession="' + window._pushSession + '";if(window.__ucPushSession)');
+  const pushUrl = 'javascript:' + encodeURIComponent(pushBmCode);
+
+  // Rebuild bookmarklet with push session embedded
+  const bmCode = buildPushBookmarklet(window._pushSession);
+  document.getElementById('bookmarkletLink').href = bmCode;
+  document.getElementById('bookmarkletLink').textContent = '▶ Push Mode Active — click on StockX tab';
+
+  // Poll for push-ready signal
+  window._pushReadyInterval = setInterval(() => {
+    const ready = localStorage.getItem('uc_push_ready_' + window._pushSession);
+    if (ready) {
+      localStorage.removeItem('uc_push_ready_' + window._pushSession);
+      clearInterval(window._pushReadyInterval);
+      logPush('Bookmarklet connected — starting push', 'ok');
+      processPushNext();
+    }
+  }, 500);
+
+  // Poll for results
+  window._pushResultInterval = setInterval(() => {
+    const raw = localStorage.getItem('uc_push_result_' + window._pushSession);
+    if (raw) {
+      localStorage.removeItem('uc_push_result_' + window._pushSession);
+      try { handlePushResult(JSON.parse(raw)); } catch(e) {}
+    }
+  }, 400);
+}
+
+function buildPushBookmarklet(sessionId) {
+  // Rebuild bookmarklet with session ID baked in
+  buildBookmarklet(); // regenerate _bmCode
+  const code = window._bmCode.replace(
+    'if(window.__ucPushSession){runPush();}',
+    'window.__ucPushSession="' + sessionId + '";runPush();'
+  );
+  return 'javascript:' + encodeURIComponent(code);
 }
 
 function stopPush() {
-  pushing=false;
-  pushQueue=[];
-  document.getElementById('stopPushBtn').style.display='none';
-  document.getElementById('pushBtn').disabled=false;
-  document.getElementById('pbSub').textContent='Click Push — the bookmarklet on StockX will handle each price update';
-  logPush('Push stopped','warn');
+  pushing = false;
+  pushQueue = [];
+  clearInterval(window._pushReadyInterval);
+  clearInterval(window._pushResultInterval);
+  document.getElementById('stopPushBtn').style.display = 'none';
+  document.getElementById('pushBtn').disabled = false;
+  document.getElementById('pbSub').textContent = 'Click Push — the bookmarklet on StockX will handle each price update';
+  // Restore normal bookmarklet
+  buildBookmarklet();
+  logPush('Push stopped', 'warn');
 }
 
 function processPushNext() {
-  if (!pushing || pushIdx >= pushQueue.length) {
-    finishPush();
-    return;
-  }
+  if (!pushing || pushIdx >= pushQueue.length) { finishPush(); return; }
   const item = pushQueue[pushIdx];
   readFees();
-  logPush('['+(pushIdx+1)+'/'+pushQueue.length+'] '+item.sku+' sz'+item.size+' -> $'+calcNew(item),'info');
-  sendPushCommand({ ...item, newPrice: calcNew(item) });
+  const newPrice = calcNew(item);
+  logPush('[' + (pushIdx+1) + '/' + pushQueue.length + '] ' + item.sku + ' sz' + item.size + ' → $' + newPrice, 'info');
+  // Write command to localStorage for bookmarklet to pick up
+  localStorage.setItem('uc_push_cmd_' + window._pushSession, JSON.stringify({ item: { ...item, newPrice } }));
 }
 
-function sendPushCommand(item) {
-  const cmd = { type:'PUSH_ITEM', item: { ...item, newPrice: calcNew(item) } };
-  try { new BroadcastChannel('urbanctrl_stockx').postMessage(cmd); } catch(e){}
-  try { localStorage.setItem('uc_bm_cmd', JSON.stringify(cmd)); } catch(e){}
-}
+function sendPushCommand() {} // no-op, replaced above
 
 function handlePushResult(data) {
   if (!pushing) return;
@@ -899,39 +928,42 @@ function handlePushResult(data) {
   if (!item) return;
 
   if (data.ok) {
-    const row=rows.find(r=>r.id===item.id);
-    if(row){row.pushed=true;row.selected=false;}
-    logPush('OK '+item.name.substring(0,25)+' sz'+item.size,'ok');
+    const row = rows.find(r => r.id === item.id);
+    if (row) { row.pushed=true; row.selected=false; }
+    logPush('✓ ' + item.name.substring(0,25) + ' sz' + item.size, 'ok');
     save();
   } else {
-    logPush('X '+item.sku+' sz'+item.size+' — '+(data.reason||'failed'),'err');
-    pushing=false;
-    document.getElementById('stopPushBtn').style.display='none';
-    document.getElementById('pushBtn').disabled=false;
+    logPush('✗ ' + item.sku + ' sz' + item.size + ' — ' + (data.reason||'failed'), 'err');
+    pushing = false;
+    clearInterval(window._pushReadyInterval);
+    clearInterval(window._pushResultInterval);
+    document.getElementById('stopPushBtn').style.display = 'none';
+    document.getElementById('pushBtn').disabled = false;
+    buildBookmarklet();
     rerender();
     return;
   }
 
   pushIdx++;
-  const pct=Math.round(pushIdx/pushQueue.length*100);
-  document.getElementById('progFill').style.width=pct+'%';
+  document.getElementById('progFill').style.width = Math.round(pushIdx/pushQueue.length*100) + '%';
   rerender();
 
   if (pushIdx >= pushQueue.length) { finishPush(); return; }
-
-  // Small delay then send next
-  setTimeout(()=>processPushNext(), 1500);
+  setTimeout(() => processPushNext(), 1500);
 }
 
 function finishPush() {
-  pushing=false;
-  document.getElementById('stopPushBtn').style.display='none';
-  document.getElementById('pushBtn').disabled=false;
-  document.getElementById('pbSub').textContent='Click Push — the bookmarklet on StockX will handle each price update';
-  logPush('Done — '+pushIdx+'/'+pushQueue.length+' updated','ok');
+  pushing = false;
+  clearInterval(window._pushReadyInterval);
+  clearInterval(window._pushResultInterval);
+  document.getElementById('stopPushBtn').style.display = 'none';
+  document.getElementById('pushBtn').disabled = false;
+  document.getElementById('pbSub').textContent = 'Click Push — the bookmarklet on StockX will handle each price update';
+  logPush('Done — ' + pushIdx + '/' + pushQueue.length + ' updated', 'ok');
+  buildBookmarklet(); // restore normal bookmarklet
   save();
   rerender();
-  showToast('Push complete: '+pushIdx+'/'+pushQueue.length+' updated');
+  showToast('Push complete: ' + pushIdx + '/' + pushQueue.length + ' updated');
 }
 
 function logPush(msg,type) {
